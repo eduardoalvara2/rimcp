@@ -34,6 +34,7 @@ namespace RiMCP.Bridge
             { "place-blueprint", BuildService.PlaceBlueprint },
             { "remove-floor", BuildService.RemoveFloor },
             { "set-area", ZoneCommandService.SetArea },
+            { "set-plan", PlanCommandService.SetPlan },
             { "order-pawn", PawnOrderCommandService.OrderPawn },
             { "traders", TradeReadService.ListTraders },
             { "trade", TradeReadService.GetTrade },

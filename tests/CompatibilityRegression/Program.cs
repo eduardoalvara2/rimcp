@@ -230,7 +230,7 @@ internal static class Program
         {
             IEnumerable tools = (IEnumerable)mod.GetType("RiMCP.Shared.ToolManifest", true).GetProperty("McpTools", Static).GetValue(null);
             Dictionary<string, int> counts = tools.Cast<object>().GroupBy(tool => Field<string>(tool, "Group") ?? "(none)").ToDictionary(group => group.Key, group => group.Count());
-            var expected = new Dictionary<string, int> { { "observe", 46 }, { "diagnostics", 4 }, { "time", 2 }, { "administration", 13 }, { "orders", 5 }, { "pawnControl", 6 }, { "decisions", 3 }, { "gameSettings", 2 }, { "gameSetup", 14 } };
+            var expected = new Dictionary<string, int> { { "observe", 46 }, { "diagnostics", 4 }, { "time", 2 }, { "administration", 14 }, { "orders", 5 }, { "pawnControl", 6 }, { "decisions", 3 }, { "gameSettings", 2 }, { "gameSetup", 14 } };
             int count;
             Check(counts.Count == expected.Count && expected.All(pair => counts.TryGetValue(pair.Key, out count) && count == pair.Value),
                 "group sizes: " + string.Join(", ", counts.Select(pair => pair.Key + "=" + pair.Value).ToArray()));
@@ -351,6 +351,7 @@ internal static class Program
             var blocker = (Dictionary<string, object>)mod.GetType("RiMCP.Read.Blockers", true).GetMethod("Of", Static).Invoke(null, new object[] { "missingMaterial", "Needs steel.", fields });
             Check(blocker.Keys.SequenceEqual(new[] { "kind", "defName", "message" }), "blocker fields: " + string.Join(", ", blocker.Keys));
         });
+        Test("set_plan is an Administration tool on the game's Plan tools, and refuses bad input before the game is touched", CheckPlanTool);
         Test("place_blueprint takes floors and floor rectangles, and remove_floor is an Orders tool, with every check that needs no game", CheckFloorTools);
         Test("a floor rectangle counts each cell once, groups refusals by reason, and takes its corners in either order", CheckCellSweep);
         Test("get_zone reads the terrain under a zone: counts by def, the terrains that deteriorate things faster, water cells, and per-cell terrain on request", CheckZoneTerrain);
@@ -3668,6 +3669,52 @@ internal static class Program
         Check(offered.OrderBy(name => name, StringComparer.Ordinal).SequenceEqual(handled.OrderBy(name => name, StringComparer.Ordinal)), "get_map_view offers " + string.Join(", ", offered) + " but draws " + string.Join(", ", handled));
         string areaId = (string)((Dictionary<string, object>)ToolProperties(Tool("set_area"))["areaId"])["description"];
         Check(new[] { "\"noRoof\"", "\"buildRoof\"", "\"home\"" }.All(areaId.Contains), "set_area's areaId must name the areas it takes by name: " + areaId);
+    }
+
+    // set_plan: declaration, the game members it uses, and the checks that need no game.
+    private static void CheckPlanTool()
+    {
+        IDictionary handlers = (IDictionary)mod.GetType("RiMCP.Bridge.BridgeRouter", true).GetField("Handlers", Static).GetValue(null);
+        object plan = Tool("set_plan");
+        Check(Field<string>(plan, "HandlerId") == "set-plan" && Field<string>(plan, "Group") == "administration" && Field<string>(plan, "Method") == "PUT" && Field<string>(plan, "PathTemplate") == "/v1/plans", "set_plan is an Administration tool at PUT /v1/plans");
+        Delegate handler = handlers["set-plan"] as Delegate;
+        Check(handler != null && handler.Method.DeclaringType.Name + "." + handler.Method.Name == "PlanCommandService.SetPlan", "set_plan must be handled by PlanCommandService.SetPlan");
+        Check(Field<string[]>(plan, "BodyKeys").SequenceEqual(new[] { "mapId", "color", "add", "remove", "requestId", "expectedLoadId" }), "set_plan sends its fields in the body, with the load guard");
+        Check(ToolProperties(plan).ContainsKey("color") && ToolProperties(plan).ContainsKey("add") && ToolProperties(plan).ContainsKey("remove") && ToolProperties(plan).ContainsKey("requestId"), "set_plan takes color, add, remove and requestId");
+
+        // The game's own members the tool paints with.
+        Check(typeof(Designator_Plan_Add).GetField("colorDef", BindingFlags.Instance | BindingFlags.NonPublic) != null, "Designator_Plan_Add keeps its colour in colorDef");
+        Check(typeof(Designator_Plan_Add).GetProperty("Colors", BindingFlags.Static | BindingFlags.Public) != null, "the game lists the plan colours in Designator_Plan_Add.Colors");
+        Check(typeof(Designator_Plan_Remove).GetMethod("DesignateSingleCell") != null && typeof(PlanManager).GetMethod("PlanAt") != null, "the Remove plan tool and PlanManager.PlanAt exist");
+
+        Func<string, object> setPlan = body => Invoke("RiMCP.Command.PlanCommandService", "SetPlan", Request("/v1/plans", "PUT", body), Route());
+        ExpectCommandError(400, () => setPlan("{}"));
+        ExpectCommandError(400, () => setPlan("{\"color\":\"Red\"}"));
+        ExpectCommandError(400, () => setPlan("{\"add\":[{\"x\":1,\"z\":1}]}"));
+        ExpectCommandError(400, () => setPlan("{\"color\":\"NoSuchColour\",\"add\":[{\"x\":1,\"z\":1}]}"));
+        ExpectCommandError(400, () => setPlan("{\"color\":\"NoSuchColour\",\"remove\":[{\"x\":1,\"z\":1}]}"));
+        ExpectCommandError(400, () => setPlan("{\"add\":[{\"x\":1,\"z\":1}],\"requestId\":\"" + new string('x', 101) + "\"}"));
+
+        // A planning colour is found by defName or label, in any case, and listed when one is wrong.
+        ColorDef red = (ColorDef)FormatterServices.GetUninitializedObject(typeof(ColorDef));
+        red.defName = "RegressionPlanRed";
+        red.label = "regression red";
+        red.colorType = ColorType.Planning;
+        DefDatabase<ColorDef>.Add(red);
+        MethodInfo find = mod.GetType("RiMCP.Command.PlanCommandService", true).GetMethod("FindColor", Static);
+        Check(find.Invoke(null, new object[] { "regressionplanred" }) == red && find.Invoke(null, new object[] { "Regression Red" }) == red, "a plan colour is found by defName or label");
+        try
+        {
+            setPlan("{\"color\":\"NoSuchColour\",\"add\":[{\"x\":1,\"z\":1}]}");
+            throw new Exception("an unknown colour must be refused");
+        }
+        catch (Exception e) when (e.GetType().Name == "CommandException")
+        {
+            Check(e.Message.Contains("RegressionPlanRed") && e.Message.Contains("Regression red"), "the refusal lists the valid colours: " + e.Message);
+        }
+        // Valid input only lacks a game.
+        ExpectCommandError(409, () => setPlan("{\"color\":\"RegressionPlanRed\",\"add\":[{\"x\":1,\"z\":1,\"width\":4,\"height\":3}]}"));
+        ExpectCommandError(409, () => setPlan("{\"remove\":[{\"x\":1,\"z\":1}]}"));
     }
 
     // list_traders, get_trade and execute_trade: routes, groups, schemas, and the key format.
