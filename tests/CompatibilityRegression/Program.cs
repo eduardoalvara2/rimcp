@@ -4376,8 +4376,19 @@ internal static class Program
         MethodInfo forOption2 = actions.GetMethod("ForOption", Static);
         FloatMenuOptionProvider fromThing = (FloatMenuOptionProvider)Activator.CreateInstance(typeof(FloatMenuOptionProvider_FromThing));
         FloatMenuOption call = (FloatMenuOption)FormatterServices.GetUninitializedObject(typeof(FloatMenuOption));
-        call.action = viaShip;
-        Check(Field<string>(forOption2.Invoke(null, new object[] { fromThing, call, null }), "Unsupported") == null, "a call to a trade ship is supported");
+        MethodInfo shipReason = actions.GetMethod("ShipCallReason", Static);
+        Check(shipReason.Invoke(null, new object[] { tradeShip, null }) != null, "no pawn: refused");
+        Pawn someone = (Pawn)FormatterServices.GetUninitializedObject(typeof(Pawn));
+        Check(shipReason.Invoke(null, new object[] { tradeShip, someone }) != null, "no map: refused");
+        // A faction's call runs in Faction's own code and stays refused through ForOption.
+        MethodInfo factionStep = typeof(Faction).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly).First(method => method.ReturnType == typeof(void) && method.GetParameters().Length == 0 && !method.IsAbstract);
+        call.action = (Action)Delegate.CreateDelegate(typeof(Action), FormatterServices.GetUninitializedObject(typeof(Faction)), factionStep);
+        Check(Field<string>(forOption2.Invoke(null, new object[] { fromThing, call, null }), "Unsupported") != null, "a call to a faction stays refused");
+        // The compiler's shape the lookup relies on: a closure inside PassingShip holding a PassingShip, with the call's lambdas.
+        Type closure = typeof(PassingShip).GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)
+            .FirstOrDefault(type => type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Any(field => field.FieldType == typeof(PassingShip))
+                && type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Any(method => method.Name.Contains("CommFloatMenuOption")));
+        Check(closure != null, "PassingShip.CommFloatMenuOption's lambdas still live in a closure that holds the ship");
         Action viaOther = new ShipClosure { ship = (PassingShip)FormatterServices.GetUninitializedObject(typeof(PassingShip)) }.Run;
         object other = calledShip.Invoke(null, new object[] { viaOther });
         Check(other != null && !(other is TradeShip), "any other passing ship is found as no trade ship, so its call falls to the PassingShip refusal");

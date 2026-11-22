@@ -203,11 +203,21 @@ namespace RiMCP.Command
         }
 
         // Choosing a call to a trade ship only queues the comms console job: the pawn walks to the console,
-        // and the game opens the trade window for the player when it arrives. With no powered orbital trade
-        // beacon the game only posts a message and queues nothing, so that is refused up front.
-        internal static string ShipCallReason(TradeShip ship)
+        // and the game opens the trade window for the player when it arrives. The game's action queues
+        // nothing, and only posts a message, when the negotiator cannot trade with the ship or no powered
+        // orbital trade beacon exists, so both are refused up front. It fails closed when it cannot tell.
+        internal static string ShipCallReason(TradeShip ship, Pawn negotiator)
         {
-            if (ship.Map != null && !Building_OrbitalTradeBeacon.AllPowered(ship.Map).Any())
+            if (negotiator == null || ship.Map == null)
+            {
+                return "RimMCP cannot check the call to the ship from here, so it is left to the player.";
+            }
+            AcceptanceReport can = negotiator.CanTradeWith(ship.Faction, ship.TraderKind);
+            if (!can.Accepted)
+            {
+                return "The game would only post a message and send no pawn: " + (string.IsNullOrEmpty(can.Reason) ? "the pawn cannot trade with the ship." : can.Reason.StripTags());
+            }
+            if (!Building_OrbitalTradeBeacon.AllPowered(ship.Map).Any())
             {
                 return "The game would only post a message: there is no powered orbital trade beacon to trade with the ship, so no pawn is sent to the comms console.";
             }
@@ -247,7 +257,7 @@ namespace RiMCP.Command
             TradeShip ship = CalledShip(option.action) as TradeShip;
             if (ship != null)
             {
-                origin.Unsupported = ShipCallReason(ship);
+                origin.Unsupported = ShipCallReason(ship, FloatMenuMakerMap.makingFor);
                 return origin;
             }
             IEnumerable<Type> code = provider is FloatMenuOptionProvider_FromThing && clicked != null ? new[] { type }.Concat(Owners(clicked)) : new[] { type };
