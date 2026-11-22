@@ -318,7 +318,7 @@ internal static class Program
         Test("tradeable keys are def, stuff and quality, with a thing number where tradeables share one, and stay the same in a freshly built deal", CheckTradeKeys);
         Test("a trade session puts the game's statics back as it found them and is not blocked by a stale trader", CheckTradeSessionLifecycle);
         Test("fire_incident is off by default, refuses before anything is looked at, and no tool can turn it on", CheckIncidentGate);
-        Test("the Trade option and the trade ship call point to the trade tools instead of refusing", CheckTradeRefusalsPointToTools);
+        Test("the Trade option points to the trade tools, a trade ship call is supported and other comms calls stay refused", CheckTradeRefusalsPointToTools);
         Test("order_pawn and designate offer exactly the kinds they handle, and queue reaches the handler", () =>
         {
             CheckOfferedKinds("order_pawn", "order", "RiMCP.Command.PawnOrderCommandService", "Orders");
@@ -957,7 +957,7 @@ internal static class Program
         Func<string, string> option = type => (string)actions.GetMethod("OptionOriginReason", Static).Invoke(null, new object[] { type, null });
         Check(button("CompLaunchable") != null, "launching pods or shuttles goes on to the world map");
         Check(button("RoyalTitlePermitWorker_CallShuttle") != null, "royal permits go on to a target");
-        Check(option("Faction") != null && option("PassingShip") != null, "comms calls run in the faction or ship called and open later");
+        Check(option("Faction") != null && option("PassingShip") != null, "comms calls run in the faction or ship called and open later; only a trade ship's is told apart by instance");
         Check(option("LordToil_BestowingCeremony_Wait") != null, "a bestowing ceremony opens the ritual window");
         Check(button("Command_Action") == null && option("Building_Door") == null, "ordinary code is not refused");
 
@@ -4360,14 +4360,27 @@ internal static class Program
         Check(!Field<string[]>(Tool("set_game_settings"), "BodyKeys").Any(key => key.IndexOf("incident", StringComparison.OrdinalIgnoreCase) >= 0), "set_game_settings does not reach the incident setting");
     }
 
-    // The two refusals that used to say agents cannot trade now point to the tools that can.
+    // A call to an orbital trade ship is supported (it only queues the comms console job); other comms calls stay refused.
     private static void CheckTradeRefusalsPointToTools()
     {
         Type actions = mod.GetType("RiMCP.Command.GameActions", true);
         Func<string, string> option = type => (string)actions.GetMethod("OptionOriginReason", Static).Invoke(null, new object[] { type, null });
-        string ship = option("TradeShip");
-        Check(ship != null && ship.Contains("list_traders") && ship.Contains("get_trade") && ship.Contains("execute_trade") && !ship.Contains("cannot use it yet"), "a call to a trade ship points to the trade tools: " + ship);
-        Check(option("PassingShip") != null && !option("PassingShip").Contains("execute_trade"), "other comms calls stay refused as before");
+        Check(option("PassingShip") != null && option("Faction") != null && option("Building_CommsConsole") != null, "other comms calls stay refused as before");
+        Check(option("TradeShip") == null, "a trade ship has no refusal of its own any more");
+        MethodInfo calledShip = actions.GetMethod("CalledShip", Static);
+        TradeShip tradeShip = (TradeShip)FormatterServices.GetUninitializedObject(typeof(TradeShip));
+        // The shape the compiler gives PassingShip.CommFloatMenuOption's lambdas: a closure holding this.
+        Action viaShip = new ShipClosure { ship = tradeShip }.Run;
+        Check(ReferenceEquals(calledShip.Invoke(null, new object[] { viaShip }), tradeShip), "the ship a call captured is found");
+        Check(calledShip.Invoke(null, new object[] { (Action)Log.Clear }) == null && calledShip.Invoke(null, new object[] { null }) == null, "an action with no ship has none");
+        MethodInfo forOption2 = actions.GetMethod("ForOption", Static);
+        FloatMenuOptionProvider fromThing = (FloatMenuOptionProvider)Activator.CreateInstance(typeof(FloatMenuOptionProvider_FromThing));
+        FloatMenuOption call = (FloatMenuOption)FormatterServices.GetUninitializedObject(typeof(FloatMenuOption));
+        call.action = viaShip;
+        Check(Field<string>(forOption2.Invoke(null, new object[] { fromThing, call, null }), "Unsupported") == null, "a call to a trade ship is supported");
+        Action viaOther = new ShipClosure { ship = (PassingShip)FormatterServices.GetUninitializedObject(typeof(PassingShip)) }.Run;
+        object other = calledShip.Invoke(null, new object[] { viaOther });
+        Check(other != null && !(other is TradeShip), "any other passing ship is found as no trade ship, so its call falls to the PassingShip refusal");
         MethodInfo forOption = actions.GetMethod("ForOption", Static);
         FloatMenuOptionProvider trade = (FloatMenuOptionProvider)Activator.CreateInstance(typeof(FloatMenuOptionProvider_Trade));
         FloatMenuOption made = (FloatMenuOption)FormatterServices.GetUninitializedObject(typeof(FloatMenuOption));
@@ -4375,6 +4388,15 @@ internal static class Program
         object origin = forOption.Invoke(null, new object[] { trade, made, null });
         string reason = Field<string>(origin, "Unsupported");
         Check(reason != null && reason.Contains("execute_trade") && !reason.Contains("cannot trade yet"), "the Trade option points to the trade tools: " + reason);
+    }
+
+    private sealed class ShipClosure
+    {
+        public PassingShip ship;
+
+        public void Run()
+        {
+        }
     }
 
     private static void ExpectCommandError(int status, Action action)

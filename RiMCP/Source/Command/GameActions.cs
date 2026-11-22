@@ -89,13 +89,13 @@ namespace RiMCP.Command
         };
 
         // By the type whose code an option runs, or a base type of one, and for a thing's own options
-        // the thing clicked and its components. A comms console's calls run in the faction or ship called.
+        // the thing clicked and its components. A comms console's calls run in the faction or ship called;
+        // a call to an orbital trade ship is told apart by the ship it captured (see CalledShip).
         private static readonly Dictionary<string, Func<Thing, string>> Origins = new Dictionary<string, Func<Thing, string>>
         {
             { "Building_CommsConsole", thing => CommsConsole },
             { "Faction", thing => CommsConsole },
             { "PassingShip", thing => CommsConsole },
-            { "TradeShip", thing => TradeShipCall },
             { "Building_StylingStation", thing => "The styling station opens its window when the pawn reaches it; agents cannot use it yet." },
             { "CompPilotConsole", thing => "Piloting opens the gravship's controls when the pawn reaches the console; agents cannot pilot yet." },
             { "Building_VoidMonolith", thing => Find.Anomaly != null && Find.Anomaly.Level > 0 ? "Activating the monolith asks for confirmation when the pawn reaches it; agents cannot answer that yet." : null },
@@ -107,8 +107,6 @@ namespace RiMCP.Command
             { "CompNociosphere", thing => AsksTarget },
             { "CompPushable", thing => AsksTarget }
         };
-
-        private const string TradeShipCall = "A call to a trade ship opens the trade window when the pawn reaches the comms console; agents trade with list_traders, get_trade and execute_trade instead, which use the game's trade session without a window.";
 
         private const string CommsConsole = "The comms console opens its conversation when the pawn reaches it; agents cannot use it yet.";
 
@@ -184,6 +182,38 @@ namespace RiMCP.Command
             return Origins.TryGetValue(type, out check) ? check(clicked) : null;
         }
 
+        // PassingShip.CommFloatMenuOption builds its action inside PassingShip, so the compiler's closure
+        // is a PassingShip type for every ship; the ship itself is the field the closure captured (this).
+        internal static PassingShip CalledShip(Delegate callback)
+        {
+            object target = callback == null ? null : callback.Target;
+            if (target == null)
+            {
+                return null;
+            }
+            foreach (FieldInfo field in target.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            {
+                PassingShip ship = typeof(PassingShip).IsAssignableFrom(field.FieldType) ? field.GetValue(target) as PassingShip : null;
+                if (ship != null)
+                {
+                    return ship;
+                }
+            }
+            return null;
+        }
+
+        // Choosing a call to a trade ship only queues the comms console job: the pawn walks to the console,
+        // and the game opens the trade window for the player when it arrives. With no powered orbital trade
+        // beacon the game only posts a message and queues nothing, so that is refused up front.
+        internal static string ShipCallReason(TradeShip ship)
+        {
+            if (ship.Map != null && !Building_OrbitalTradeBeacon.AllPowered(ship.Map).Any())
+            {
+                return "The game would only post a message: there is no powered orbital trade beacon to trade with the ship, so no pawn is sent to the comms console.";
+            }
+            return null;
+        }
+
         // Royal permits go on to a target or the world map.
         public static string ButtonOriginReason(string type)
         {
@@ -212,6 +242,12 @@ namespace RiMCP.Command
             if (Providers.TryGetValue(provider.GetType().Name, out reason) && reason != null)
             {
                 origin.Unsupported = reason;
+                return origin;
+            }
+            TradeShip ship = CalledShip(option.action) as TradeShip;
+            if (ship != null)
+            {
+                origin.Unsupported = ShipCallReason(ship);
                 return origin;
             }
             IEnumerable<Type> code = provider is FloatMenuOptionProvider_FromThing && clicked != null ? new[] { type }.Concat(Owners(clicked)) : new[] { type };
