@@ -115,7 +115,7 @@ namespace RiMCP.Read
             for (int i = 0; i < parts.Count; i++)
             {
                 QuestPart_ExtraFaction part = parts[i];
-                if (part.quest == null || part.extraFaction == null || part.affectedPawns == null || !part.affectedPawns.Contains(pawn) ||
+                if (part.quest == null || part.extraFaction == null || part.extraFaction.faction == null || part.affectedPawns == null || !part.affectedPawns.Contains(pawn) ||
                     part.extraFaction.factionType != ExtraFactionType.HomeFaction && part.extraFaction.factionType != ExtraFactionType.MiniFaction)
                 {
                     continue;
@@ -142,9 +142,13 @@ namespace RiMCP.Read
         }
 
         // Timers the game itself runs for a lodger, soonest first:
-        // - A QuestPart_Delay (refugees and helpers: "GuestsDepartsIn" in the Quests tab) that is
-        //   Enabled and whose completion signal is the inSignal of a QuestPart_Leave naming the pawn.
-        //   A QuestPart_ShuttleDelay naming the pawn in lodgers (the shuttle on its way) counts too.
+        // - A QuestPart_Delay (refugees: "GuestsDepartsIn" in the Quests tab; helpers have a delay
+        //   of their own) that is Enabled and whose completion signal is the inSignal of a
+        //   QuestPart_Leave naming the pawn.
+        // - A running QuestPart_ShuttleDelay naming the pawn in lodgers is the shuttle's ARRIVAL; the
+        //   pickup then waits (QuestPart_AddShipJob_WaitTime.duration, for the ship whose shuttle
+        //   requires the pawn) unless sent early, so the wait is added: the latest they leave.
+        //   Without that wait part only the arrival is known and is reported.
         // - After the shuttle lands, the ShipJob_WaitTime of the transport ship whose shuttle requires
         //   the pawn (Util_TransportShip_Pickup): startTick + duration minus now.
         // Null when none is found: "no known timer", not "no deadline".
@@ -163,7 +167,7 @@ namespace RiMCP.Read
                     QuestPart_ShuttleDelay arrival = parts[i] as QuestPart_ShuttleDelay;
                     if (arrival != null && arrival.State == QuestPartState.Enabled && arrival.lodgers != null && arrival.lodgers.Contains(pawn))
                     {
-                        candidates.Add(arrival.TicksLeft);
+                        candidates.Add(arrival.TicksLeft + PickupWaitDuration(parts, pawn));
                         continue;
                     }
                     QuestPart_Delay delay = parts[i] as QuestPart_Delay;
@@ -190,7 +194,29 @@ namespace RiMCP.Read
             return SoonestTicks(candidates);
         }
 
+        // The duration of the pickup wait the quest will give the ship that comes for the pawn, 0 when
+        // the quest has no such part (QuestPart_AddShipJob_WaitTime on a ship whose shuttle requires
+        // the pawn), so the arrival alone is reported.
+        private static int PickupWaitDuration(List<QuestPart> parts, Pawn pawn)
+        {
+            for (int i = 0; i < parts.Count; i++)
+            {
+                RimWorld.QuestGen.QuestPart_AddShipJob_WaitTime wait = parts[i] as RimWorld.QuestGen.QuestPart_AddShipJob_WaitTime;
+                if (wait == null || wait.transportShip == null)
+                {
+                    continue;
+                }
+                CompShuttle shuttle = wait.transportShip.ShuttleComp;
+                if (shuttle != null && shuttle.requiredPawns != null && shuttle.requiredPawns.Contains(pawn))
+                {
+                    return Math.Max(0, wait.duration);
+                }
+            }
+            return 0;
+        }
+
         private static System.Reflection.FieldInfo waitStartTick;
+        private static bool waitStartTickLooked;
 
         // The pickup shuttle's wait for a pawn, read from the ship's current job. startTick is
         // private in the game, so it is read by reflection and any failure reads as unknown.
@@ -211,11 +237,20 @@ namespace RiMCP.Read
                     {
                         continue;
                     }
-                    if (waitStartTick == null)
+                    if (!waitStartTickLooked)
                     {
-                        waitStartTick = typeof(ShipJob_WaitTime).GetField("startTick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        waitStartTickLooked = true;
+                        System.Reflection.FieldInfo field = typeof(ShipJob_WaitTime).GetField("startTick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        if (field == null || field.FieldType != typeof(int))
+                        {
+                            Log.ErrorOnce("RimMCP could not find ShipJob_WaitTime.startTick; lodgers waiting for a pickup shuttle report no leavesInTicks.", 0x52694d44);
+                        }
+                        else
+                        {
+                            waitStartTick = field;
+                        }
                     }
-                    if (waitStartTick == null || waitStartTick.FieldType != typeof(int))
+                    if (waitStartTick == null)
                     {
                         return null;
                     }
