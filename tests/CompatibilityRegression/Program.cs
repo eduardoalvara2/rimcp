@@ -203,6 +203,19 @@ internal static class Program
         Test("a fire episode stops once per size however it flickers, and ends only once it has been out a while", CheckFireEpisode);
         Test("a stuck check tries one target per place, nearest first, up to a cap", CheckStuckTargets);
         Test("fire, starving, stuck, and bleedingCritical stop by default, and the schema offers exactly the run's conditions", CheckStopConditions);
+        Test("pawn row facts: stage names, inspiration ticks left, the soonest lodger timer, and what the tool text promises", () =>
+        {
+            const string type = "RiMCP.Read.PawnRowFacts";
+            Check((string)Invoke(type, "StageName", DevelopmentalStage.Newborn) == "Newborn" && (string)Invoke(type, "StageName", DevelopmentalStage.Baby) == "Baby" && (string)Invoke(type, "StageName", DevelopmentalStage.Child) == "Child" && (string)Invoke(type, "StageName", DevelopmentalStage.Adult) == "Adult" && Invoke(type, "StageName", DevelopmentalStage.None) == null, "the stage is named as the game names it");
+            Check((int)Invoke(type, "InspirationTicksLeft", 1f, 15000) == 45000 && (int)Invoke(type, "InspirationTicksLeft", 1f, 90000) == 0, "inspiration ticks left are the duration minus the age, never below 0");
+            Check((int?)Invoke(type, "SoonestTicks", new[] { 900, 0, 300, -5 }) == 300 && Invoke(type, "SoonestTicks", new[] { 0, -1 }) == null && Invoke(type, "SoonestTicks", new int[0]) == null, "leavesInTicks is the soonest running timer, null when none runs");
+            Check(Invoke(type, "DevelopmentalStageOf", (Pawn)null) == null && Invoke(type, "LodgerOf", (Pawn)null) == null && Invoke(type, "InspirationOf", (Pawn)null) == null, "no pawn, no facts");
+            foreach (string tool in new[] { "list_pawns", "get_pawn" })
+            {
+                string text = Field<string>(Tool(tool), "Description");
+                Check(text.Contains("`developmentalStage`") && text.Contains("`lodger`") && text.Contains("`leavesInTicks`") && text.Contains("`inspiration`"), tool + " documents the stage, lodger and inspiration fields");
+            }
+        });
         Test("guest facts: the tab's resistance, the recruit state, who carries a guest object, and what the descriptions promise", CheckGuestFacts);
         Test("beds count free slots by owner, or by patient for a medical bed, and list_buildings documents them", CheckBedFacts);
         Test("bleeding reads as the Health tab shows it: rate per day, hours until blood loss kills, most urgent first", CheckBleedingReads);

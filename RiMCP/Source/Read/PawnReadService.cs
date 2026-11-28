@@ -314,6 +314,21 @@ namespace RiMCP.Read
             dto["bleedRatePerDay"] = bleeding == null ? null : bleeding.RateDto;
             dto["hoursUntilBloodLossDeath"] = bleeding == null ? null : bleeding.HoursDto;
             dto["drafted"] = pawn.Drafted;
+            string developmentalStage = PawnRowFacts.DevelopmentalStageOf(pawn);
+            if (developmentalStage != null)
+            {
+                dto["developmentalStage"] = developmentalStage;
+            }
+            object lodger = PawnRowFacts.LodgerOf(pawn);
+            if (lodger != null)
+            {
+                dto["lodger"] = lodger;
+            }
+            object inspiration = PawnRowFacts.InspirationOf(pawn);
+            if (inspiration != null)
+            {
+                dto["inspiration"] = inspiration;
+            }
             object guestFacts = GuestFacts.Of(pawn, role);
             if (guestFacts != null)
             {
