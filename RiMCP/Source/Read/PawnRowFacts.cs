@@ -78,9 +78,31 @@ namespace RiMCP.Read
             return best;
         }
 
+        // The game's own rule for which quests give a pawn an extra faction
+        // (QuestUtility.GetExtraFactionsFromQuestParts): the quest is Ongoing, or it is a
+        // Hospitality_Refugee quest and the pawn is not a colonist (the refugee exception).
+        public static bool QuestCounts(bool ongoing, bool refugeeRoot, bool pawnIsColonist)
+        {
+            return ongoing || refugeeRoot && !pawnIsColonist;
+        }
+
+        // The Leave part a delay signals: the delay's completion signals include the signal the
+        // part waits on (Quest.Delay runs its inner nodes with that signal as their inSignal).
+        public static bool DelaySignals(IList<string> outSignalsCompleted, string leaveInSignal)
+        {
+            return !string.IsNullOrEmpty(leaveInSignal) && outSignalsCompleted != null && outSignalsCompleted.Contains(leaveInSignal);
+        }
+
+        // Ticks left on a ShipJob_WaitTime: the wait ends at startTick + duration, and a wait that has
+        // not started (startTick below 0) has no end yet.
+        public static int? WaitTicksLeft(int startTick, int duration, int now)
+        {
+            return startTick < 0 ? (int?)null : startTick + duration - now;
+        }
+
         // Present only for a quest lodger (QuestUtility.IsQuestLodger: the pawn has an extra home or
-        // mini faction from an ongoing quest). The quest is the one whose QuestPart_ExtraFaction
-        // lists the pawn, named as the Quests tab shows it.
+        // mini faction from a quest). The quest is the one whose QuestPart_ExtraFaction lists the pawn,
+        // chosen by the game's own rule (QuestCounts); an Ongoing quest wins over the refugee exception.
         public static object LodgerOf(Pawn pawn)
         {
             if (pawn == null || pawn.Dead || Find.QuestManager == null || !pawn.IsQuestLodger())
@@ -88,6 +110,7 @@ namespace RiMCP.Read
                 return null;
             }
             Quest quest = null;
+            bool questOngoing = false;
             List<QuestPart_ExtraFaction> parts = Find.QuestManager.ExtraFactionQuestParts;
             for (int i = 0; i < parts.Count; i++)
             {
@@ -97,9 +120,15 @@ namespace RiMCP.Read
                 {
                     continue;
                 }
-                if (quest == null || part.quest.State == QuestState.Ongoing && quest.State != QuestState.Ongoing)
+                bool ongoing = part.quest.State == QuestState.Ongoing;
+                if (!QuestCounts(ongoing, part.quest.root == QuestScriptDefOf.Hospitality_Refugee, pawn.IsColonist))
+                {
+                    continue;
+                }
+                if (quest == null || ongoing && !questOngoing)
                 {
                     quest = part.quest;
+                    questOngoing = ongoing;
                 }
             }
             if (quest == null)
@@ -112,37 +141,91 @@ namespace RiMCP.Read
                 Dto.Field("leavesInTicks", LeavesInTicks(quest, pawn)));
         }
 
-        // The game itself tells a lodger when the shuttle comes: QuestPart_ShuttleDelay lists the
-        // lodgers and QuestPart_ShuttleLeaveDelay (a shuttle already here) lists them through the
-        // shuttle's required pawns. Other quest delays are not tied to a pawn, so a lodger of a quest
-        // with neither running gets null rather than a guess.
+        // Timers the game itself runs for a lodger, soonest first:
+        // - A QuestPart_Delay (refugees and helpers: "GuestsDepartsIn" in the Quests tab) that is
+        //   Enabled and whose completion signal is the inSignal of a QuestPart_Leave naming the pawn.
+        //   A QuestPart_ShuttleDelay naming the pawn in lodgers (the shuttle on its way) counts too.
+        // - After the shuttle lands, the ShipJob_WaitTime of the transport ship whose shuttle requires
+        //   the pawn (Util_TransportShip_Pickup): startTick + duration minus now.
+        // Null when none is found: "no known timer", not "no deadline".
         public static int? LeavesInTicks(Quest quest, Pawn pawn)
         {
-            if (quest == null || quest.State != QuestState.Ongoing)
+            if (quest == null || pawn == null)
             {
                 return null;
             }
             List<int> candidates = new List<int>();
-            List<QuestPart> parts = quest.PartsListForReading;
-            for (int i = 0; i < parts.Count; i++)
+            if (quest.State == QuestState.Ongoing)
             {
-                QuestPart_ShuttleDelay arrival = parts[i] as QuestPart_ShuttleDelay;
-                if (arrival != null && arrival.State == QuestPartState.Enabled && arrival.lodgers != null && arrival.lodgers.Contains(pawn))
+                List<QuestPart> parts = quest.PartsListForReading;
+                for (int i = 0; i < parts.Count; i++)
                 {
-                    candidates.Add(arrival.TicksLeft);
-                    continue;
-                }
-                QuestPart_ShuttleLeaveDelay leave = parts[i] as QuestPart_ShuttleLeaveDelay;
-                if (leave != null && leave.State == QuestPartState.Enabled && leave.shuttle != null)
-                {
-                    CompShuttle shuttle = leave.shuttle.TryGetComp<CompShuttle>();
-                    if (shuttle != null && shuttle.requiredPawns != null && shuttle.requiredPawns.Contains(pawn))
+                    QuestPart_ShuttleDelay arrival = parts[i] as QuestPart_ShuttleDelay;
+                    if (arrival != null && arrival.State == QuestPartState.Enabled && arrival.lodgers != null && arrival.lodgers.Contains(pawn))
                     {
-                        candidates.Add(leave.TicksLeft);
+                        candidates.Add(arrival.TicksLeft);
+                        continue;
+                    }
+                    QuestPart_Delay delay = parts[i] as QuestPart_Delay;
+                    if (delay == null || delay.State != QuestPartState.Enabled || delay.outSignalsCompleted == null)
+                    {
+                        continue;
+                    }
+                    for (int j = 0; j < parts.Count; j++)
+                    {
+                        QuestPart_Leave leave = parts[j] as QuestPart_Leave;
+                        if (leave != null && leave.pawns != null && leave.pawns.Contains(pawn) && DelaySignals(delay.outSignalsCompleted, leave.inSignal))
+                        {
+                            candidates.Add(delay.TicksLeft);
+                            break;
+                        }
                     }
                 }
             }
+            int? pickup = PickupWaitTicksLeft(pawn);
+            if (pickup.HasValue)
+            {
+                candidates.Add(pickup.Value);
+            }
             return SoonestTicks(candidates);
+        }
+
+        private static System.Reflection.FieldInfo waitStartTick;
+
+        // The pickup shuttle's wait for a pawn, read from the ship's current job. startTick is
+        // private in the game, so it is read by reflection and any failure reads as unknown.
+        private static int? PickupWaitTicksLeft(Pawn pawn)
+        {
+            try
+            {
+                if (Current.Game == null || Find.TransportShipManager == null || Find.TickManager == null)
+                {
+                    return null;
+                }
+                List<TransportShip> ships = Find.TransportShipManager.AllTransportShips;
+                for (int i = 0; i < ships.Count; i++)
+                {
+                    ShipJob_WaitTime wait = ships[i].curJob as ShipJob_WaitTime;
+                    CompShuttle shuttle = wait == null ? null : ships[i].ShuttleComp;
+                    if (wait == null || shuttle == null || shuttle.requiredPawns == null || !shuttle.requiredPawns.Contains(pawn))
+                    {
+                        continue;
+                    }
+                    if (waitStartTick == null)
+                    {
+                        waitStartTick = typeof(ShipJob_WaitTime).GetField("startTick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    }
+                    if (waitStartTick == null || waitStartTick.FieldType != typeof(int))
+                    {
+                        return null;
+                    }
+                    return WaitTicksLeft((int)waitStartTick.GetValue(wait), wait.duration, Find.TickManager.TicksGame);
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return null;
         }
     }
 }
